@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .job_status import normalize_job_status
 from .models import InternLogAnalysis, JobPost, MatchReport
 from .text_utils import content_hash
 
@@ -113,6 +114,16 @@ class AgentDatabase:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(job_id) REFERENCES job_posts(id)
                 );
+
+                CREATE TABLE IF NOT EXISTS resume_reviews (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    filename TEXT NOT NULL,
+                    target_role TEXT,
+                    target_jd TEXT,
+                    original_text TEXT NOT NULL,
+                    review_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -190,7 +201,7 @@ class AgentDatabase:
                     """
                     UPDATE job_posts
                     SET last_seen_at = ?, updated_at = ?, match_score = ?, priority = ?, status = CASE
-                        WHEN status = 'expired' THEN 'updated'
+                        WHEN status IN ('new', 'saved', 'updated', 'ignored', 'expired', 'rejected') THEN 'unapplied'
                         ELSE status
                     END
                     WHERE id = ?
@@ -227,7 +238,7 @@ class AgentDatabase:
                     job.deadline,
                     now,
                     now,
-                    job.status,
+                    normalize_job_status(job.status),
                     job.priority,
                     job.match_score,
                     job_hash,
@@ -238,11 +249,19 @@ class AgentDatabase:
             return int(cursor.lastrowid), True
 
     def update_job_status(self, job_id: int, status: str) -> None:
+        status = normalize_job_status(status)
         with self.session() as conn:
             conn.execute(
                 "UPDATE job_posts SET status = ?, updated_at = ? WHERE id = ?",
                 (status, self._now(), job_id),
             )
+
+    def delete_job_post(self, job_id: int) -> bool:
+        with self.session() as conn:
+            conn.execute("DELETE FROM match_reports WHERE job_id = ?", (job_id,))
+            conn.execute("DELETE FROM interview_materials WHERE job_id = ?", (job_id,))
+            cursor = conn.execute("DELETE FROM job_posts WHERE id = ?", (job_id,))
+            return cursor.rowcount > 0
 
     def update_job_match(self, job_id: int, score: int, priority: str) -> None:
         with self.session() as conn:
@@ -345,3 +364,48 @@ class AgentDatabase:
             data["material"] = self._load(data.pop("material_json", "{}"), {})
             result.append(data)
         return result
+
+    def delete_interview_material(self, material_id: int) -> bool:
+        with self.session() as conn:
+            cursor = conn.execute("DELETE FROM interview_materials WHERE id = ?", (material_id,))
+            return cursor.rowcount > 0
+
+    def add_resume_review(self, review: dict[str, Any]) -> int:
+        with self.session() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO resume_reviews (
+                    filename, target_role, target_jd, original_text, review_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    review.get("filename", ""),
+                    review.get("target_role", ""),
+                    review.get("target_jd", ""),
+                    review.get("original_text", ""),
+                    self._dump(review),
+                    self._now(),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def list_resume_reviews(self, limit: int | None = None) -> list[dict[str, Any]]:
+        query = "SELECT * FROM resume_reviews ORDER BY id DESC"
+        params: tuple[Any, ...] = ()
+        if limit:
+            query += " LIMIT ?"
+            params = (limit,)
+        with self.session() as conn:
+            rows = conn.execute(query, params).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["review"] = self._load(data.pop("review_json", "{}"), {})
+            result.append(data)
+        return result
+
+    def delete_resume_review(self, review_id: int) -> bool:
+        with self.session() as conn:
+            cursor = conn.execute("DELETE FROM resume_reviews WHERE id = ?", (review_id,))
+            return cursor.rowcount > 0

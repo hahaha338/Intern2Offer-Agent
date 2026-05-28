@@ -17,6 +17,8 @@ class InternLogAnalysis:
     interview_value: str
     resume_bullet_candidate: str
     missing_info_questions: list[str] = field(default_factory=list)
+    analysis_source: str = "rules"
+    analysis_note: str = ""
 
 
 @dataclass
@@ -33,6 +35,8 @@ class JDAnalysis:
     resume_keywords: list[str]
     difficulty: str
     preparation_priority: list[str]
+    analysis_source: str = "rules"
+    analysis_note: str = ""
 
 
 @dataclass
@@ -55,6 +59,8 @@ class JobPost:
     priority: str
     match_score: int = 0
     id: int | None = None
+    analysis_source: str = "rules"
+    analysis_note: str = ""
 
 
 @dataclass
@@ -76,3 +82,24 @@ class InterviewMaterial:
     resume_bullets: list[str]
     technical_qa: list[dict[str, str]]
     follow_up_questions: list[str]
+    analysis_source: str = "rules"
+    analysis_note: str = ""
+
+
+@dataclass
+class ResumeReview:
+    filename: str
+    target_role: str
+    target_jd: str
+    original_text: str
+    detected_skills: list[str]
+    strengths: list[str]
+    issues: list[str]
+    missing_keywords: list[str]
+    optimization_strategy: list[str]
+    optimized_summary: str
+    optimized_project_bullets: list[str]
+    optimized_resume: str
+    action_items: list[str]
+    analysis_source: str = "rules"
+    analysis_note: str = ""

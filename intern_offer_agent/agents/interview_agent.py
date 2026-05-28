@@ -3,12 +3,27 @@ from __future__ import annotations
 from typing import Any
 
 from ..models import InterviewMaterial
+from ..services.llm_service import LLMError, LLMService, as_str, as_str_list
 from ..skill_taxonomy import INTERVIEW_TOPICS
 from ..text_utils import compact_text
 
 
 class InterviewMaterialAgent:
-    def generate(self, job: dict[str, Any], logs: list[dict[str, Any]], report: dict[str, Any] | None = None) -> InterviewMaterial:
+    def generate(
+        self,
+        job: dict[str, Any],
+        logs: list[dict[str, Any]],
+        report: dict[str, Any] | None = None,
+        llm: LLMService | None = None,
+    ) -> InterviewMaterial:
+        fallback_source = "rules"
+        fallback_note = ""
+        if llm and llm.is_enabled():
+            try:
+                return self._generate_with_llm(job, logs, report, llm)
+            except LLMError as exc:
+                fallback_source = "rules_fallback"
+                fallback_note = str(exc)
         relevant_logs = self._relevant_logs(job, logs)
         bullets = self._resume_bullets(relevant_logs)
         stories = self._star_stories(relevant_logs)
@@ -22,6 +37,52 @@ class InterviewMaterialAgent:
             resume_bullets=bullets,
             technical_qa=qa,
             follow_up_questions=follow_up,
+            analysis_source=fallback_source,
+            analysis_note=fallback_note,
+        )
+
+    def _generate_with_llm(
+        self,
+        job: dict[str, Any],
+        logs: list[dict[str, Any]],
+        report: dict[str, Any] | None,
+        llm: LLMService,
+    ) -> InterviewMaterial:
+        relevant_logs = self._relevant_logs(job, logs)
+        system_prompt = (
+            "你是一个嵌入式秋招面试素材生成 Agent。"
+            "请根据目标岗位和实习日志生成严格 JSON，不要输出 Markdown。"
+            "字段必须包括：self_intro, star_stories, resume_bullets, technical_qa, follow_up_questions。"
+            "star_stories、resume_bullets、follow_up_questions 是字符串数组。"
+            "technical_qa 是对象数组，每个对象包含 question 和 answer_hint。"
+            "表达要自然、具体、适合面试，不要编造日志中不存在的量化结果。"
+        )
+        user_prompt = (
+            f"目标岗位：{job.get('company')} - {job.get('position')}\n"
+            f"岗位方向：{job.get('domain')}\n"
+            f"必备技能：{', '.join(job.get('required_skills', []))}\n"
+            f"加分技能：{', '.join(job.get('bonus_skills', []))}\n"
+            f"相关日志：{relevant_logs}\n"
+        )
+        payload = llm.chat_json(system_prompt, user_prompt, temperature=0.25)
+        qa = payload.get("technical_qa") or []
+        normalized_qa: list[dict[str, str]] = []
+        if isinstance(qa, list):
+            for item in qa:
+                if isinstance(item, dict):
+                    question = as_str(item.get("question"))
+                    answer_hint = as_str(item.get("answer_hint"))
+                    if question:
+                        normalized_qa.append({"question": question, "answer_hint": answer_hint})
+        return InterviewMaterial(
+            job_id=int(job["id"]),
+            self_intro=as_str(payload.get("self_intro")) or self._self_intro(job, relevant_logs, report),
+            star_stories=as_str_list(payload.get("star_stories")) or self._star_stories(relevant_logs),
+            resume_bullets=as_str_list(payload.get("resume_bullets")) or self._resume_bullets(relevant_logs),
+            technical_qa=normalized_qa or self._technical_qa(job),
+            follow_up_questions=as_str_list(payload.get("follow_up_questions")) or self._follow_up_questions(job, report),
+            analysis_source="api",
+            analysis_note=f"API 模型调用成功：{llm.model}",
         )
 
     def _relevant_logs(self, job: dict[str, Any], logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -73,12 +134,11 @@ class InterviewMaterialAgent:
         position = job.get("position", "嵌入式相关岗位")
         skills = "、".join(job.get("required_skills", [])[:5]) or "嵌入式软件开发"
         evidence = "；".join(log.get("task", "") for log in logs[:2] if log.get("task"))
-        score_text = f"当前系统评估匹配度为 {report.get('score')} 分。" if report else ""
         return (
             f"您好，我主要关注嵌入式软件方向，目标岗位是 {company} 的 {position}。"
             f"我目前重点积累的能力包括 {skills}。"
             f"在实习或项目中，我有过 {evidence or '外设调试、问题定位和工程实现'} 等经历。"
-            f"{score_text} 我希望结合已有调试经验和持续学习能力，在岗位中参与稳定可靠的嵌入式系统开发。"
+            "我希望结合已有调试经验和持续学习能力，在岗位中参与稳定可靠的嵌入式系统开发。"
         )
 
     def _follow_up_questions(self, job: dict[str, Any], report: dict[str, Any] | None) -> list[str]:

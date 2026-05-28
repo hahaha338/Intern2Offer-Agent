@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from ..models import InternLogAnalysis
+from ..services.llm_service import LLMError, LLMService, as_str, as_str_list
 from ..text_utils import compact_text, detect_domain, find_skills, split_sentences, today_iso
 
 
@@ -9,8 +10,16 @@ class InternLogAgent:
     solution_keywords = ["解决", "修复", "定位", "发现", "调整", "修改", "优化", "通过", "使用", "分析", "排查"]
     result_keywords = ["完成", "实现", "正常", "稳定", "成功", "提升", "降低", "通过", "恢复", "减少"]
 
-    def analyze(self, raw_text: str, log_date: str | None = None) -> InternLogAnalysis:
+    def analyze(self, raw_text: str, log_date: str | None = None, llm: LLMService | None = None) -> InternLogAnalysis:
         text = raw_text.strip()
+        fallback_note = ""
+        fallback_source = "rules"
+        if llm and llm.is_enabled():
+            try:
+                return self._analyze_with_llm(text, log_date, llm)
+            except LLMError as exc:
+                fallback_source = "rules_fallback"
+                fallback_note = str(exc)
         sentences = split_sentences(text)
         skills = find_skills(text)
         domain = detect_domain(skills, text)
@@ -33,6 +42,46 @@ class InternLogAgent:
             interview_value=interview_value,
             resume_bullet_candidate=resume_bullet,
             missing_info_questions=missing,
+            analysis_source=fallback_source,
+            analysis_note=fallback_note,
+        )
+
+    def _analyze_with_llm(self, text: str, log_date: str | None, llm: LLMService) -> InternLogAnalysis:
+        system_prompt = (
+            "你是一个面向嵌入式实习复盘和秋招准备的日志分析 Agent。"
+            "请把用户的中文实习日志整理为严格 JSON，不要输出 Markdown。"
+            "字段必须包括：task, domain, skills, problem, solution, result, "
+            "interview_value, resume_bullet_candidate, missing_info_questions。"
+            "skills 必须是字符串数组，missing_info_questions 必须是字符串数组。"
+            "重点识别 C/C++、STM32、RTOS、Linux 驱动、UART、SPI、I2C、CAN、中断、DMA、调试工具等嵌入式能力。"
+        )
+        user_prompt = f"日期：{log_date or today_iso()}\n实习日志：\n{text}"
+        payload = llm.chat_json(system_prompt, user_prompt)
+        llm_skills = as_str_list(payload.get("skills"))
+        rule_skills = find_skills(text)
+        skills = list(dict.fromkeys([*llm_skills, *rule_skills]))
+        domain = as_str(payload.get("domain")) or detect_domain(skills, text)
+        problem = as_str(payload.get("problem"))
+        solution = as_str(payload.get("solution"))
+        result = as_str(payload.get("result"))
+        missing = as_str_list(payload.get("missing_info_questions"))
+        if not missing:
+            missing = self._missing_questions(problem, solution, result, text)
+        return InternLogAnalysis(
+            date=log_date or today_iso(),
+            raw_text=text,
+            task=as_str(payload.get("task")) or self._extract_task(split_sentences(text), skills),
+            domain=domain,
+            skills=skills,
+            problem=problem,
+            solution=solution,
+            result=result,
+            interview_value=as_str(payload.get("interview_value")) or self._interview_value(domain, skills, problem),
+            resume_bullet_candidate=as_str(payload.get("resume_bullet_candidate"))
+            or self._resume_bullet(as_str(payload.get("task")), problem, solution, result, skills),
+            missing_info_questions=missing,
+            analysis_source="api",
+            analysis_note=f"API 模型调用成功：{llm.model}",
         )
 
     def _extract_task(self, sentences: list[str], skills: list[str]) -> str:

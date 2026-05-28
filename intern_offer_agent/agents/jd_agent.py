@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 
 from ..models import JDAnalysis
+from ..services.llm_service import LLMError, LLMService, as_str, as_str_list
 from ..skill_taxonomy import INTERVIEW_TOPICS
 from ..text_utils import compact_text, detect_domain, find_skills, split_sentences
 
@@ -12,8 +13,16 @@ class JDAnalysisAgent:
     required_keywords = ["要求", "熟悉", "掌握", "精通", "具备", "能够", "负责", "参与"]
     responsibility_keywords = ["负责", "参与", "完成", "开发", "设计", "维护", "优化", "调试", "验证"]
 
-    def analyze(self, raw_jd: str, company: str = "", position: str = "") -> JDAnalysis:
+    def analyze(self, raw_jd: str, company: str = "", position: str = "", llm: LLMService | None = None) -> JDAnalysis:
         text = raw_jd.strip()
+        fallback_note = ""
+        fallback_source = "rules"
+        if llm and llm.is_enabled():
+            try:
+                return self._analyze_with_llm(text, company, position, llm)
+            except LLMError as exc:
+                fallback_source = "rules_fallback"
+                fallback_note = str(exc)
         skills = find_skills(text)
         required, bonus = self._split_required_bonus(text, skills)
         responsibilities = self._responsibilities(text)
@@ -35,6 +44,53 @@ class JDAnalysisAgent:
             resume_keywords=required[:8] + [skill for skill in bonus[:5] if skill not in required],
             difficulty=difficulty,
             preparation_priority=priority,
+            analysis_source=fallback_source,
+            analysis_note=fallback_note,
+        )
+
+    def _analyze_with_llm(self, text: str, company: str, position: str, llm: LLMService) -> JDAnalysis:
+        system_prompt = (
+            "你是一个嵌入式校招 JD 分析 Agent。"
+            "请把岗位 JD 分析为严格 JSON，不要输出 Markdown。"
+            "字段必须包括：position_domain, required_skills, bonus_skills, responsibilities, "
+            "hidden_requirements, interview_topics, resume_keywords, difficulty, preparation_priority。"
+            "数组字段必须是字符串数组。difficulty 只能是 低、中、高 之一。"
+            "请区分必备技能和加分技能，并识别岗位隐含要求。"
+        )
+        user_prompt = f"公司：{company or '未填写'}\n岗位：{position or '未填写'}\nJD：\n{text}"
+        payload = llm.chat_json(system_prompt, user_prompt)
+        rule_skills = find_skills(text)
+        required = as_str_list(payload.get("required_skills"))
+        bonus = as_str_list(payload.get("bonus_skills"))
+        for skill in rule_skills:
+            if skill not in required and skill not in bonus:
+                required.append(skill)
+        domain = as_str(payload.get("position_domain")) or detect_domain(required + bonus, text)
+        responsibilities = as_str_list(payload.get("responsibilities")) or self._responsibilities(text)
+        interview_topics = as_str_list(payload.get("interview_topics")) or self._interview_topics(required + bonus)
+        hidden = as_str_list(payload.get("hidden_requirements")) or self._hidden_requirements(required + bonus, domain)
+        difficulty = as_str(payload.get("difficulty")) or self._difficulty(required, bonus, responsibilities)
+        if difficulty not in {"低", "中", "高"}:
+            difficulty = self._difficulty(required, bonus, responsibilities)
+        priority = as_str_list(payload.get("preparation_priority")) or self._preparation_priority(required, bonus)
+        resume_keywords = as_str_list(payload.get("resume_keywords")) or required[:8] + [
+            skill for skill in bonus[:5] if skill not in required
+        ]
+        return JDAnalysis(
+            company=company.strip() or "未填写公司",
+            position=position.strip() or "未填写岗位",
+            raw_jd=text,
+            position_domain=domain,
+            required_skills=required,
+            bonus_skills=bonus,
+            responsibilities=responsibilities[:10],
+            hidden_requirements=hidden[:10],
+            interview_topics=interview_topics[:14],
+            resume_keywords=resume_keywords[:12],
+            difficulty=difficulty,
+            preparation_priority=priority[:10],
+            analysis_source="api",
+            analysis_note=f"API 模型调用成功：{llm.model}",
         )
 
     def _split_required_bonus(self, text: str, skills: list[str]) -> tuple[list[str], list[str]]:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..job_status import job_status_label
+
 
 def logs_to_markdown(logs: list[dict[str, Any]]) -> str:
     lines = ["# 实习日志复盘", ""]
@@ -33,35 +35,46 @@ def jobs_to_markdown(jobs: list[dict[str, Any]]) -> str:
                 f"- 城市：{'、'.join(job.get('city', []))}",
                 f"- 学历：{job.get('degree')}",
                 f"- 方向：{job.get('domain')}",
-                f"- 匹配度：{job.get('match_score')}",
-                f"- 优先级：{job.get('priority')}",
-                f"- 状态：{job.get('status')}",
+                f"- 状态：{job_status_label(job.get('status'))}",
                 f"- 截止日期：{job.get('deadline')}",
                 f"- 链接：{job.get('source_url') or '未填写'}",
                 f"- 必备技能：{'、'.join(job.get('required_skills', []))}",
                 f"- 加分技能：{'、'.join(job.get('bonus_skills', []))}",
+                "",
+                "### 岗位职责",
+                *[f"- {item}" for item in job.get("responsibilities", [])],
+                "",
+                "### JD 原文",
+                job.get("raw_text", ""),
                 "",
             ]
         )
     return "\n".join(lines)
 
 
-def match_report_to_markdown(job: dict[str, Any], report: dict[str, Any]) -> str:
+def resume_review_to_markdown(review: dict[str, Any]) -> str:
     lines = [
-        f"# 匹配度报告：{job.get('company')} - {job.get('position')}",
+        f"# 简历分析与优化：{review.get('filename', 'resume')}",
         "",
-        f"匹配度：{report.get('score')}/100",
+        f"- 目标岗位：{review.get('target_role') or '未填写'}",
+        f"- 分析来源：{review.get('analysis_source') or 'rules'}",
         "",
-        "## 强匹配",
+        "## 识别到的嵌入式技能",
+        "、".join(review.get("detected_skills", [])) or "未识别",
+        "",
+        "## 优势",
     ]
-    lines.extend(f"- {item.get('skill')}：{item.get('reason')}" for item in report.get("strong_matches", []))
-    lines.extend(["", "## 弱匹配"])
-    lines.extend(f"- {item.get('skill')}：{item.get('reason')}" for item in report.get("weak_matches", []))
-    lines.extend(["", "## 缺口"])
-    lines.extend(f"- {item.get('skill')}：{item.get('reason')}" for item in report.get("gaps", []))
-    lines.extend(["", "## 行动计划"])
-    lines.extend(f"- {item}" for item in report.get("action_plan", []))
-    lines.extend(["", "## 证据"])
-    for item in report.get("evidence", []):
-        lines.append(f"- {item.get('source')}：{item.get('task')} / {item.get('resume_bullet')}")
+    lines.extend(f"- {item}" for item in review.get("strengths", []))
+    lines.extend(["", "## 问题"])
+    lines.extend(f"- {item}" for item in review.get("issues", []))
+    lines.extend(["", "## 缺失关键词"])
+    lines.extend(f"- {item}" for item in review.get("missing_keywords", []))
+    lines.extend(["", "## 优化策略"])
+    lines.extend(f"- {item}" for item in review.get("optimization_strategy", []))
+    lines.extend(["", "## 优化概要", review.get("optimized_summary", "")])
+    lines.extend(["", "## 项目/实习 Bullet"])
+    lines.extend(f"- {item}" for item in review.get("optimized_project_bullets", []))
+    lines.extend(["", "## 完整优化稿", review.get("optimized_resume", "")])
+    lines.extend(["", "## 后续行动"])
+    lines.extend(f"- {item}" for item in review.get("action_items", []))
     return "\n".join(lines)
